@@ -1,5 +1,13 @@
 # Changelog – DH ORB-H bot
 
+## 1.4.1 – 2026-11-02
+- Fix: Telegram rejected the Nov 2 SKIP alert (error 400) because the text "(< $0.30)" contains a bare "<".
+  All alerts are now escaped (&, <, >) with only our own bold/italic tags kept
+- Safety net: if Telegram still rejects a message, it is resent immediately as plain text (no formatting), so no alert is lost;
+  the bot log shows "telegram sent (plain)" when that happens
+- "Send test alert" now includes the same symbols as real alerts (< > & $ Δ ≤ ≥ ✓ ✗ arrows) to prove they get through
+- Strategy, strikes and trade decisions unchanged
+
 ## 1.4.0 – 2026-10-30
 - Research recorder: from 10:15 ET, every minute, mid credit + delta of all 15-wide spreads with short delta
   0.06–0.14 (covers his 0.08–0.12 range), puts and calls, plus SPX – until 30 min after our signal (13:30 if none)

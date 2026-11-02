@@ -78,13 +78,40 @@ class Worker:
         with self.lock:
             self.state["log"] = ([line] + self.state["log"])[:200]
 
+    @staticmethod
+    def tg_safe(text):
+        """escape &, <, > for Telegram HTML, then re-enable only our own formatting tags"""
+        t = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        for tag in ("b", "i", "u", "code", "pre"):
+            t = t.replace(f"&lt;{tag}&gt;", f"<{tag}>").replace(f"&lt;/{tag}&gt;", f"</{tag}>")
+        return t
+
+    @staticmethod
+    def tg_plain(text):
+        """last resort: no formatting at all"""
+        for tag in ("b", "i", "u", "code", "pre"):
+            text = text.replace(f"<{tag}>", "").replace(f"</{tag}>", "")
+        return text
+
+    def _tg_post(self, text, html):
+        data = {"chat_id": self.s["TG_CHAT_ID"], "text": text, "disable_web_page_preview": True}
+        if html:
+            data["parse_mode"] = "HTML"
+        r = requests.post(f"https://api.telegram.org/bot{self.s['TG_BOT_TOKEN']}/sendMessage", timeout=15, data=data)
+        ok = bool(r.ok and r.json().get("ok"))
+        return ok, (None if ok else f"{r.status_code} {r.text[:120]}")
+
     def telegram(self, text):
+        """send with HTML (escaped); if Telegram still rejects it, resend as plain text so no alert is ever lost"""
+        head = text.split("\n")[0]
         try:
-            r = requests.post(f"https://api.telegram.org/bot{self.s['TG_BOT_TOKEN']}/sendMessage", timeout=15,
-                              data={"chat_id": self.s["TG_CHAT_ID"], "text": text, "parse_mode": "HTML",
-                                    "disable_web_page_preview": True})
-            ok = r.ok and r.json().get("ok")
-            self.log(("telegram sent: " if ok else f"telegram FAILED {r.status_code}: ") + text.split("\n")[0])
+            ok, err = self._tg_post(self.tg_safe(text), True)
+            if ok:
+                self.log("telegram sent: " + head)
+                return True
+            self.log(f"telegram HTML rejected ({err}) – resending as plain text: " + head)
+            ok, err = self._tg_post(self.tg_plain(text), False)
+            self.log(("telegram sent (plain): " if ok else f"telegram FAILED {err}: ") + head)
             return ok
         except Exception as e:
             self.log(f"telegram error: {e}")

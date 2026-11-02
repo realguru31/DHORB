@@ -56,7 +56,11 @@ st.caption(f"v{__version__}")
 c1, c2 = st.columns([3, 1])
 with c2:
     if st.button("Send test alert"):
-        ok = w.telegram("🧪 DH ORB-H test alert from the dashboard")
+        ok = w.telegram("🧪 <b>DH ORB-H test alert</b> from the dashboard\n"
+                        "Formatting check (same characters as real alerts):\n"
+                        "Spread <b>7660 / 7675 C</b> · mid <b>$0.15</b> ✗ (< $0.30)\n"
+                        "ratio 1.68 > 1.2 · VIX1D +2.1 ≥ 2 · Δ≤0.105 · S&P · ▲ ▼ ⚪ 🟢\n"
+                        "If you can read this whole message, alerts can't be blocked by symbols.")
         st.toast("sent" if ok else "Telegram failed – check secrets")
 
 
