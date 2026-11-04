@@ -50,6 +50,11 @@ def f(x, nd=2):
     return "–" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:,.{nd}f}"
 
 
+def md(s):
+    """escape $ so Streamlit markdown doesn't read '$0.55 … $0.65' as a math formula"""
+    return s.replace("$", "\\$")
+
+
 st.title("DH ORB-H · SPX 0DTE breakout spreads")
 st.caption(f"v{__version__}")
 
@@ -77,7 +82,7 @@ def live():
         side = "BULL PUT" if r.get("side") == "put" else "BEAR CALL"
         k = f"{f(tr.get('short') or r.get('short'),0)} / {f(tr.get('long') or r.get('long'),0)}"
         msg = f"{'TRADE' if go else 'SKIP'} · {side} {k} · signal {r.get('sig_time')} · credit ${f(tr.get('credit'))}"
-        (st.success if go else st.warning)(msg + ("" if go else f" · {r.get('why') or 'credit below $0.30'}"))
+        (st.success if go else st.warning)(md(msg + ("" if go else f" · {r.get('why') or 'credit below $0.30'}")))
     elif status in ("watching", "building range"):
         st.info(f"{status} …")
     else:
@@ -97,8 +102,8 @@ def live():
         st.write(f"SPX at signal **{f(r.get('S'))}** · EM {f(r.get('em'),0)} pts · VIX1D rise {f(r.get('jump'),1)} · "
                  f"{'close-confirmed' if r.get('confirmed') else 'wick-only break'}")
         if tr.get("qg_short"):
-            st.write(f"QuantGlide-style (Δ ≤ {E.CFG['max_delta']}): **{f(tr['qg_short'],0)} / {f(tr['qg_long'],0)}** · "
-                     f"${f(tr.get('qg_credit'))} · Δ {f(tr.get('qg_delta'),3)}")
+            st.write(md(f"QuantGlide-style (Δ ≤ {E.CFG['max_delta']}): **{f(tr['qg_short'],0)} / {f(tr['qg_long'],0)}** · "
+                        f"${f(tr.get('qg_credit'))} · Δ {f(tr.get('qg_delta'),3)}"))
 
     # ---------- entry credit sampling + P&L ----------
     if tr.get("date") == r.get("date") and tr.get("short") is not None:
@@ -106,11 +111,11 @@ def live():
         label = "Open trade" if tr.get("go") else "Skipped signal (tracked for comparison only)"
         st.subheader(label)
         if tr.get("samples") is None:
-            st.write(f"Sampling the spread every 5 s for 1 minute after {tr.get('sig_time')} …")
+            st.write(f"Sampling the spread every 5 s after {tr.get('sig_time')} (entry = first minute; ladder kept for 5 minutes) …")
         else:
-            st.write(f"Entry credit **${f(tr.get('entry'))}** (most common of {len(tr['samples'])} readings, "
-                     f"range ${f(tr.get('smin'))}–${f(tr.get('smax'))}, sampled to {tr.get('sampled_at')}) · "
-                     f"{f(tr['short'],0)} / {f(tr['long'],0)} {'P' if tr['side']=='put' else 'C'}")
+            st.write(md(f"Entry credit **${f(tr.get('entry'))}** (most common of {len(tr['samples'])} readings, "
+                        f"range ${f(tr.get('smin'))}–${f(tr.get('smax'))}, sampled to {tr.get('sampled_at')}) · "
+                        f"{f(tr['short'],0)} / {f(tr['long'],0)} {'P' if tr['side']=='put' else 'C'}"))
             rows = tr.get("pnl") or []
             if rows:
                 last = rows[-1]
@@ -136,8 +141,8 @@ def live():
                 if cands:
                     st.dataframe(pd.DataFrame(cands).rename(columns=dict(short="short", long="long", delta="Δ (median)", credit="credit (most common)", cmin="min", cmax="max")),
                                  hide_index=True, width="stretch")
-                    st.write(f"Likely pick (Δ nearest {w.cfg['qg_target']}): **{f(tr.get('qg_track_short'),0)} / {f(tr.get('qg_track_long'),0)}** · "
-                             f"entry ${f(tr.get('qg_track_entry'))} · Δ {f(tr.get('qg_track_delta'),3)}")
+                    st.write(md(f"Likely pick (Δ nearest {w.cfg['qg_target']}): **{f(tr.get('qg_track_short'),0)} / {f(tr.get('qg_track_long'),0)}** · "
+                                f"entry ${f(tr.get('qg_track_entry'))} · Δ {f(tr.get('qg_track_delta'),3)}"))
                 else:
                     st.write("no spread in that delta range")
         rows = tr.get("pnl") or []
@@ -170,11 +175,11 @@ def day_chart():
 st.subheader("Chart")
 day_chart()
 
-# ---------- research: 0.08-0.12 delta spreads by minute (from 10:15 ET) + day ZIP ----------
+# ---------- research: 0.06-0.14 delta spreads by minute (10:15–13:30 ET) + day ZIP ----------
 from datetime import datetime
 from zoneinfo import ZoneInfo
 today_et = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
-with st.expander("Spreads by minute (0.08–0.12 Δ, from 10:15 ET) – research", expanded=False):
+with st.expander("Spreads by minute (0.06–0.14 Δ, 10:15–13:30 ET) – research", expanded=False):
     rows = w.rec_rows(today_et) if hasattr(w, "rec_rows") else []
     if rows:
         df = pd.DataFrame(rows)
@@ -188,10 +193,26 @@ with st.expander("Spreads by minute (0.08–0.12 Δ, from 10:15 ET) – research
             df = df[df.short == float(k)]
         st.dataframe(df, hide_index=True, width="stretch", height=320)
     else:
-        st.write("no rows yet (recording starts 10:15 ET and runs until 30 min after our signal, or 13:30)")
-if hasattr(w, "day_zip"):
-    st.download_button(f"⬇ Download today's data (ZIP) – {today_et}", data=w.day_zip(today_et),
-                       file_name=f"dh_orb_{today_et}.zip", mime="application/zip")
+        st.write("no rows yet (recording runs every minute from 10:15 ET to the 13:30 entry cutoff)")
+
+
+@st.fragment
+def zip_box():
+    """ZIP is built only when asked and kept in this session, so live refreshes can't expire the download link.
+    The same ZIP is also sent to Telegram automatically from 16:01 ET."""
+    if not hasattr(w, "day_zip"):
+        return
+    c1, c2 = st.columns([1, 2])
+    if c1.button(f"Prepare today's data (ZIP) – {today_et}"):
+        st.session_state["zip"] = (today_et, datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S"), w.day_zip(today_et))
+    z = st.session_state.get("zip")
+    if z and z[0] == today_et:
+        c2.download_button(f"⬇ Download ZIP (built {z[1]} ET, {len(z[2]) // 1024} KB)", data=z[2],
+                           file_name=f"dh_orb_{today_et}.zip", mime="application/zip", on_click="ignore")
+    st.caption("The day ZIP is also posted to Telegram automatically from 16:01 ET.")
+
+
+zip_box()
 
 
 @st.fragment(run_every="30s")
@@ -206,5 +227,5 @@ def history_log():
 
 
 history_log()
-st.caption("Rules: 61-bar opening range · 0.055% trigger · first break by 13:30 · ratio > 1.2 (1.0 if VIX < 16) · "
-           "VIX1D rise < 2 · VIX ≤ 35 · no FOMC · 1.16× EM strike, 15 wide · min credit $0.30 · hold to close")
+st.caption(md("Rules: 61-bar opening range · 0.055% trigger · first break by 13:30 · ratio > 1.2 (1.0 if VIX < 16) · "
+           "VIX1D rise < 2 · VIX ≤ 35 · no FOMC · 1.16× EM strike, 15 wide · min credit $0.30 · hold to close"))

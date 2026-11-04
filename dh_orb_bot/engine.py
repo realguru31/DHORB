@@ -29,6 +29,8 @@ CFG = dict(
     qg_lo=0.08,         # QuantGlide comparison: delta range he quotes ...
     qg_hi=0.12,
     qg_target=0.10,     # ... and his likely pick = strike nearest this delta
+    lad_lo=0.05,        # 5-s ladder after the trigger (research ZIP): short deltas kept ...
+    lad_hi=0.13,
 )
 
 FOMC = {

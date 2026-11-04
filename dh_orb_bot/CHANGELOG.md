@@ -1,5 +1,19 @@
 # Changelog – DH ORB-H bot
 
+## 1.4.2 – 2026-11-04
+- Day ZIP is posted to the Telegram channel automatically from 16:01 ET (up to 3 tries, 5 min apart), with a caption
+  showing our spread, entry credit and the likely QuantGlide spread – no browser needed
+- Dashboard download fixed (500 errors): "Prepare today's data (ZIP)" builds the file on click and keeps it in the
+  session; the download button no longer reruns the page (`on_click="ignore"`), so live refreshes can't expire it.
+  Requires streamlit ≥ 1.43
+- Research recorder now always runs to the 13:30 entry cutoff (it used to stop 30 min after our signal);
+  after a restart it reloads the day's rows from disk so the ZIP stays complete
+- 5-second ladder after the trigger now runs 5 minutes (60 readings) instead of 1, for every short delta 0.05–0.13,
+  with bid/ask of both legs, mid and natural credit → new `ladder_5s.csv` in the ZIP.
+  Our entry credit and the QuantGlide pick still use the first minute only, exactly as before
+- Dashboard: "$" amounts no longer turn into garbled math text
+- Strategy, strikes, trade decisions and alerts unchanged
+
 ## 1.4.1 – 2026-11-02
 - Fix: Telegram rejected the Nov 2 SKIP alert (error 400) because the text "(< $0.30)" contains a bare "<".
   All alerts are now escaped (&, <, >) with only our own bold/italic tags kept

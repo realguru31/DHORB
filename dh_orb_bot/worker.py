@@ -27,6 +27,9 @@ SENT_FILE = os.path.join(STATE_DIR, "sent.json")
 JOURNAL = os.path.join(STATE_DIR, "journal.jsonl")
 HIST_CAL_DAYS = 60          # calendar days of 1-min history to load (20 trading days + spare)
 FRESH_MIN = 10              # only alert events younger than this (minutes) – avoids stale alerts after a restart
+ENTRY_READS = 12            # 5-s readings used for our entry credit and the QG pick (first minute, unchanged)
+LADDER_READS = 60           # 5-s readings kept for research (5 minutes after the trigger)
+ZIP_AT = 16 * 60 + 1        # send the day ZIP to Telegram from 16:01 ET
 
 
 def f2(x, nd=2):
@@ -52,10 +55,12 @@ class Worker:
         self._hist_cache = {}
         self.track_task = None
         self.subc = {}                   # (type, symbol) -> subscriber count (shared feed, ref-counted)
-        self.rec = {}                    # date -> list of minute rows of 0.08-0.12 delta spreads (research)
+        self.rec = {}                    # date -> list of minute rows of 0.06-0.14 delta spreads (research)
         self.rec_syms = set()
         self.rec_last = None
-        self.ladder = {}                 # strike -> [(credit, |delta|), ...] sampled in the minute after the trigger
+        self.ladder = {}                 # strike -> [(credit, |delta|, i), ...] sampled every 5 s after the trigger (i = reading no.)
+        self.lad_log = []                # 5-s ladder rows with bid/ask per leg (for the day ZIP)
+        self.zip_tries = {}              # date -> attempts to send the day ZIP to Telegram
 
     # ---------------- persistence / telegram ----------------
     def _load_sent(self):
@@ -115,6 +120,19 @@ class Worker:
             return ok
         except Exception as e:
             self.log(f"telegram error: {e}")
+            return False
+
+    def telegram_doc(self, filename, data, caption=""):
+        """send a file (the day ZIP) to the Telegram channel"""
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{self.s['TG_BOT_TOKEN']}/sendDocument", timeout=60,
+                              data={"chat_id": self.s["TG_CHAT_ID"], "caption": self.tg_plain(caption)[:1000]},
+                              files={"document": (filename, data, "application/zip")})
+            ok = bool(r.ok and r.json().get("ok"))
+            self.log(f"telegram file sent: {filename} ({len(data)//1024} KB)" if ok else f"telegram file FAILED {r.status_code} {r.text[:120]}")
+            return ok
+        except Exception as e:
+            self.log(f"telegram file error: {e}")
             return False
 
     async def send(self, key, text):
@@ -258,7 +276,27 @@ class Worker:
         if gone:
             await self.dx.unsubscribe(gone)
 
-    # ---------------- research recorder: 0.08-0.12 delta spreads every minute from 10:15 ET ----------------
+    # ---------------- research recorder: 0.06-0.14 delta spreads every minute, 10:15 ET to the 13:30 entry cutoff ----------------
+    def _load_rec(self, d):
+        """after a restart: reload today's recorded rows from disk so the day ZIP stays complete"""
+        if self.rec.get(d):
+            return
+        p = os.path.join(STATE_DIR, f"spreads_{d}.csv")
+        try:
+            with open(p) as f:
+                next(f)
+                rows = []
+                for line in f:
+                    t, side, k, kl, dl, cr, spx = line.strip().split(",")
+                    rows.append(dict(time=t, side=side, short=float(k), long=float(kl), delta=float(dl), credit=float(cr), spx=float(spx)))
+            if rows:
+                self.rec[d] = rows
+                self.log(f"recorder: reloaded {len(rows)} rows from disk")
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            self.log(f"recorder reload failed: {e!r}")
+
     async def record_tick(self, now):
         if now.weekday() >= 5:
             return
@@ -266,8 +304,11 @@ class Worker:
         if m < 10 * 60 + 14 or now.second < 3:
             return
         r = self.state.get("today") or {}
-        end = (int(r["sig_time"].split(":")[0]) * 60 + int(r["sig_time"].split(":")[1]) + 30) if r.get("status") == "signal" else 13 * 60 + 30
-        if m > min(end, 14 * 60):
+        end = self.cfg["cut"]                                   # always record until the 13:30 entry cutoff
+        if r.get("status") == "signal":
+            hh, mm = map(int, r["sig_time"].split(":"))
+            end = max(end, hh * 60 + mm + 10)
+        if m > end:
             if self.rec_syms:
                 await self.unsub([{"type": t, "symbol": x} for x in self.rec_syms for t in ("Quote", "Greeks")])
                 self.rec_syms = set()
@@ -346,6 +387,11 @@ class Worker:
             snap = self.snapshot()
             today = snap.get("today") if (snap.get("today") or {}).get("date") == d else None
             trade = snap.get("trade") if (snap.get("trade") or {}).get("date") == d else None
+            if trade and self.lad_log:
+                cols = ["time", "n", "side", "short", "long", "delta", "s_bid", "s_ask", "l_bid", "l_ask", "mid", "nat", "ours"]
+                z.writestr("ladder_5s.csv", ",".join(cols) + "\n" + "".join(
+                    ",".join("" if x.get(c) is None else (f"{x[c]:.0f}" if c in ("short", "long") else str(x[c])) for c in cols) + "\n"
+                    for x in list(self.lad_log)))
             z.writestr("our_signal.json", json.dumps(dict(version=__version__, date=d, today=today, trade=trade), indent=1, default=str))
             z.writestr("bot_log.txt", "\n".join(reversed(snap.get("log", []))))
         return buf.getvalue()
@@ -356,6 +402,10 @@ class Worker:
         if not q or q[0] is None or q[1] is None or q[2] < since:
             return None
         return (q[0] + q[1]) / 2
+
+    def _ba(self, sym):
+        q = self.quotes.get(sym) if sym else None
+        return (q[0], q[1]) if q else (None, None)
 
     def _legs(self, side, k):
         w, pc = self.cfg["width"], (0 if side == "put" else 1)
@@ -384,7 +434,7 @@ class Worker:
     def _save_trade(self, tr):
         try:
             with open(os.path.join(STATE_DIR, f"trade_{tr['date']}.json"), "w") as f:
-                json.dump(dict(tr, ladder={str(k): v for k, v in self.ladder.items()}), f, default=_json)
+                json.dump(dict(tr, ladder={str(k): v for k, v in self.ladder.items()}, lad_log=self.lad_log), f, default=_json)
         except Exception:
             pass
 
@@ -394,6 +444,7 @@ class Worker:
         lo, hi, tgt = self.cfg["qg_lo"], self.cfg["qg_hi"], self.cfg["qg_target"]
         cands = []
         for k, v in self.ladder.items():
+            v = [x for x in v if len(x) < 3 or x[2] < ENTRY_READS]     # first minute only, as in v1.4.1
             if not v:
                 continue
             dl = float(np.median([x[1] for x in v]))
@@ -417,7 +468,7 @@ class Worker:
                 self._save_trade(tr)
 
     async def post_trigger(self, d, r, tr, sample=True):
-        """1) every 5 s for 60 s: our spread + ladder credits/deltas; 2) every 5 min until 16:00: P&L"""
+        """1) every 5 s for 5 min: our spread + ladder credits/deltas/bid-ask (entry + QG pick from the first minute); 2) every 5 min until 16:00: P&L"""
         try:
             side = r["side"]
             if self.chain_date != d:
@@ -431,24 +482,38 @@ class Worker:
                 syms = {k: self.chain[k][pc] for k in lad}
                 subs = [{"type": t, "symbol": x} for x in syms.values() for t in ("Quote", "Greeks")]
                 await self.sub(subs)
-                ours, self.ladder = [], {k: [] for k in lad}
-                for i in range(12):
+                ours, self.ladder, self.lad_log = [], {k: [] for k in lad}, []
+                lo, hi = self.cfg["lad_lo"], self.cfg["lad_hi"]
+                for i in range(LADDER_READS):
                     await asyncio.sleep(5)
+                    ts = datetime.now(ET).strftime("%H:%M:%S")
                     c = self._spread_mid(side, tr["short"])
-                    if c is not None:
+                    if c is not None and i < ENTRY_READS:
                         ours.append(c)
                     for k, x in syms.items():
                         cr, g = self._spread_mid(side, k), self.greeks.get(x)
-                        if cr is not None and g and g[0] is not None:
-                            self.ladder[k].append((cr, abs(g[0])))
+                        if cr is None or not g or g[0] is None:
+                            continue
+                        dl = abs(g[0])
+                        self.ladder[k].append((cr, dl, i))
+                        if lo <= dl <= hi or k == float(tr["short"]):
+                            s1, s2, kl = self._legs(side, k)
+                            (sb, sa), (lb, la) = self._ba(s1), self._ba(s2)
+                            self.lad_log.append(dict(time=ts, n=i + 1, side=side, short=k, long=kl, delta=round(dl, 3),
+                                                     s_bid=sb, s_ask=sa, l_bid=lb, l_ask=la, mid=cr,
+                                                     nat=round(sb - la, 2) if sb is not None and la is not None else None,
+                                                     ours=int(k == float(tr["short"]))))
+                    if i == ENTRY_READS - 1:          # first minute done -> entry credit + QG pick, exactly as before
+                        with self.lock:
+                            tr.update(samples=ours, entry=self._mode(ours), smin=min(ours) if ours else None,
+                                      smax=max(ours) if ours else None, sampled_at=datetime.now(ET).strftime("%H:%M"), pnl=[])
+                            self.qg_pick(tr)
+                            self.state["trade"] = tr
+                        self._save_trade(tr)
+                        self.log(f"entry credit sampled: {len(ours)} readings, most common ${tr.get('entry')}")
                 await self.unsub(subs)
-                with self.lock:
-                    tr.update(samples=ours, entry=self._mode(ours), smin=min(ours) if ours else None, smax=max(ours) if ours else None,
-                              sampled_at=datetime.now(ET).strftime("%H:%M"), pnl=[])
-                    self.qg_pick(tr)
-                    self.state["trade"] = tr
                 self._save_trade(tr)
-                self.log(f"entry credit sampled: {len(ours)} readings, most common ${tr.get('entry')}")
+                self.log(f"5-s ladder done: {len(self.lad_log)} rows over {LADDER_READS * 5 // 60} min")
             # ---- P&L every 5 minutes until the close ----
             start = datetime.now(ET)
             while True:
@@ -495,6 +560,7 @@ class Worker:
             with open(p) as f:
                 tr = json.load(f)
             self.ladder = {float(k): [tuple(x) for x in v] for k, v in (tr.pop("ladder", {}) or {}).items()}
+            self.lad_log = tr.pop("lad_log", []) or []
             with self.lock:
                 self.state["trade"] = tr
             if tr.get("entry") is not None:
@@ -613,6 +679,23 @@ class Worker:
             res = "✅ WIN (full credit)" if cat == 0 else ("❌ MAX LOSS" if cat == 2 else f"❌ LOSS {intr:.1f} pts minus credit")
             pre = "" if go else "skipped – would have been: "
             await self.send(f"{d}:result", f"🏁 {pre}{res}\n{'Bull put' if r['side']=='put' else 'Bear call'} short {f2(short,0)} · SPX close {f2(r['close'])}")
+        # day ZIP to Telegram from 16:01 (no browser needed); up to 3 tries, 5 min apart, until 22:00
+        m_now = now.hour * 60 + now.minute
+        if ZIP_AT <= m_now < 22 * 60 and f"{d}:zip" not in self.sent and d in self.spx:
+            tries, last = self.zip_tries.get(d, (0, 0))
+            if tries < 3 and time.time() - last > 300:
+                self.zip_tries[d] = (tries + 1, time.time())
+                st = r.get("status") or "–"
+                cap = f"DH ORB-H v{__version__} · {d} data · {st}"
+                tr = self.state.get("trade") or {}
+                if tr.get("date") == d and tr.get("short") is not None:
+                    cap += f" · {f2(tr['short'],0)}/{f2(tr['long'],0)} entry ${f2(tr.get('entry'))}"
+                    if tr.get("qg_track_short") is not None:
+                        cap += f" · QG likely {f2(tr['qg_track_short'],0)}/{f2(tr['qg_track_long'],0)} ${f2(tr.get('qg_track_entry'))}"
+                data = await asyncio.get_running_loop().run_in_executor(None, self.day_zip, d)
+                ok = await asyncio.get_running_loop().run_in_executor(None, self.telegram_doc, f"dh_orb_{d}.zip", data, cap)
+                if ok:
+                    self._mark(f"{d}:zip")
 
     # ---------------- history for the dashboard ----------------
     def history(self, n=15):
@@ -674,6 +757,7 @@ class Worker:
         with self.lock:
             self.state["feed"] = "connected"
         self.log("feed connected, loading history…")
+        self._load_rec(datetime.now(ET).date().isoformat())
         self.resume_trade()
 
         async def ticker():

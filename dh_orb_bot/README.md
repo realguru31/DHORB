@@ -12,6 +12,7 @@ It runs the same rules as the DH ORB-H TradingView indicator and the backtest, b
 | Signal (first break by 13:30) | 🟢 TRADE or ⚪ SKIP: strikes, live mid credit, delta, ratio checks, QuantGlide-style strike, size |
 | 13:30, no break | ⏹ no trade today |
 | 16:00 | 🏁 win or loss (or what a skipped trade would have done) |
+| 16:01 | 📦 the day's data ZIP as a file (spreads by minute, 5-s ladder, SPX/VIX bars, our signal, log) |
 
 ## Files
 - `engine.py`: strategy rules (pure functions, checked against the backtest: same signals and ratios on every 2026 day)
