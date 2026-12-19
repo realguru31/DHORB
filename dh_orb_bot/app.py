@@ -3,7 +3,8 @@ DH ORB-H – Streamlit dashboard + background Telegram bot.
 The bot runs in a background thread started once per server process (st.cache_resource),
 so it keeps working even if this browser tab disconnects. Keep the app awake: open it once each morning.
 Secrets (Streamlit → App settings → Secrets): TT_CLIENT_SECRET, TT_REFRESH_TOKEN, TG_BOT_TOKEN, TG_CHAT_ID,
-optional ACCOUNT_SIZE (for contract sizing) and APP_PASSWORD (protects this page).
+optional ACCOUNT_SIZE (for contract sizing), APP_PASSWORD (protects this page) and GH_TOKEN (+ GH_REPO, GH_DATA_BRANCH)
+for saving the day ZIP and the win/loss report to GitHub.
 """
 import math
 
@@ -199,7 +200,7 @@ with st.expander("Spreads by minute (0.06–0.14 Δ, 10:15–13:30 ET) – resea
 @st.fragment
 def zip_box():
     """ZIP is built only when asked and kept in this session, so live refreshes can't expire the download link.
-    The same ZIP is also sent to Telegram automatically from 16:01 ET."""
+    The same ZIP is also saved to GitHub (data branch) automatically after the close."""
     if not hasattr(w, "day_zip"):
         return
     c1, c2 = st.columns([1, 2])
@@ -209,7 +210,8 @@ def zip_box():
     if z and z[0] == today_et:
         c2.download_button(f"⬇ Download ZIP (built {z[1]} ET, {len(z[2]) // 1024} KB)", data=z[2],
                            file_name=f"dh_orb_{today_et}.zip", mime="application/zip", on_click="ignore")
-    st.caption("The day ZIP is also posted to Telegram automatically from 16:01 ET.")
+    st.caption("After the close the day ZIP and the win/loss report (data/report.csv) are saved to GitHub, branch "
+               f"'{st.secrets.get('GH_DATA_BRANCH', 'data')}'" + ("" if st.secrets.get("GH_TOKEN") else " – ⚠ GH_TOKEN secret missing, saving is off"))
 
 
 zip_box()

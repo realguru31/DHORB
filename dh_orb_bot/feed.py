@@ -60,6 +60,7 @@ FIELDS = {
     "Trade": ["eventSymbol", "price", "time"],
     "Quote": ["eventSymbol", "bidPrice", "askPrice"],
     "Greeks": ["eventSymbol", "delta", "volatility"],
+    "Summary": ["eventSymbol", "dayId", "dayClosePrice", "dayClosePriceType", "prevDayId", "prevDayClosePrice"],
 }
 
 

@@ -1,5 +1,18 @@
 # Changelog – DH ORB-H bot
 
+## 1.4.3 – 2026-12-19
+- Settlement fix: win/loss now uses the official SPX close (Summary event → SPX daily candle after 16:10 →
+  16:00 closing print), not the 15:59 one-minute bar. Dec 16 2026 was reported WIN on the 15:59 bar (6969.90)
+  but settled at 6974.08, 4.08 pts through our 6970 short = LOSS. If no official close arrives by 16:15 the
+  result uses the 15:59 bar and says "provisional". Dashboard history and chart use the official close too
+- 16:00 Telegram result now shows the close source, and for traded days the entry credit and P&L per contract and in total
+- Day ZIP no longer goes to Telegram. From 16:16 ET it is saved to GitHub (branch `data`, `data/zips/`), together with
+  `data/report.csv`: one row per day (signal, decision, strikes, entry credit, contracts, official close, intrinsic,
+  result, P&L per contract and total, likely QuantGlide spread) for reconciling. Missed days are added as "rebuilt" rows.
+  Needs the GH_TOKEN secret (fine-grained token, this repo only, Contents read & write); up to 3 tries, 5 min apart
+- ZIP gains report_row.json
+- Strategy, strikes, trade decisions and alerts unchanged
+
 ## 1.4.2 – 2026-11-04
 - Day ZIP is posted to the Telegram channel automatically from 16:01 ET (up to 3 tries, 5 min apart), with a caption
   showing our spread, entry credit and the likely QuantGlide spread – no browser needed

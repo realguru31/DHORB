@@ -10,7 +10,7 @@ import os
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -18,6 +18,7 @@ import requests
 
 import engine as E
 from feed import DXLink, TastyAuth, spxw_chain
+from ghstore import GitHubStore
 from version import __version__
 
 ET = ZoneInfo("America/New_York")
@@ -29,7 +30,12 @@ HIST_CAL_DAYS = 60          # calendar days of 1-min history to load (20 trading
 FRESH_MIN = 10              # only alert events younger than this (minutes) – avoids stale alerts after a restart
 ENTRY_READS = 12            # 5-s readings used for our entry credit and the QG pick (first minute, unchanged)
 LADDER_READS = 60           # 5-s readings kept for research (5 minutes after the trigger)
-ZIP_AT = 16 * 60 + 1        # send the day ZIP to Telegram from 16:01 ET
+SETTLE_FALLBACK = 16 * 60 + 15   # no official SPX close by then -> settle on the 15:59 bar, marked provisional
+PUSH_AT = 16 * 60 + 16           # from then: day ZIP + win/loss report saved to GitHub (data branch)
+REPORT_PATH = "data/report.csv"
+REPORT_COLS = ["date", "status", "sig_time", "side", "short", "long", "decision", "why", "ratio", "thr", "vix1d_rise",
+               "vix_open", "entry_credit", "contracts", "spx_close", "close_source", "intrinsic", "result",
+               "pnl_per_contract", "pnl_total", "qg_likely", "qg_credit", "tracked", "bot_version"]
 
 
 def f2(x, nd=2):
@@ -60,7 +66,13 @@ class Worker:
         self.rec_last = None
         self.ladder = {}                 # strike -> [(credit, |delta|, i), ...] sampled every 5 s after the trigger (i = reading no.)
         self.lad_log = []                # 5-s ladder rows with bid/ask per leg (for the day ZIP)
-        self.zip_tries = {}              # date -> attempts to send the day ZIP to Telegram
+        self.daily = {}                  # date -> (open, close) from SPX daily candles (official close for past days)
+        self.close_bar = {}              # date -> close of the SPX 16:00 minute candle (the closing print), if any
+        self.summary = {}                # dayId -> SPX official day close (Summary event)
+        self.settled = {}                # date -> settlement used for today's result + report
+        self.push_tries = {}             # date -> (attempts, last time) saving to GitHub
+        tok = secrets.get("GH_TOKEN")
+        self.gh = GitHubStore(tok, secrets.get("GH_REPO", "realguru31/dhorb"), secrets.get("GH_DATA_BRANCH", "data")) if tok else None
 
     # ---------------- persistence / telegram ----------------
     def _load_sent(self):
@@ -122,19 +134,6 @@ class Worker:
             self.log(f"telegram error: {e}")
             return False
 
-    def telegram_doc(self, filename, data, caption=""):
-        """send a file (the day ZIP) to the Telegram channel"""
-        try:
-            r = requests.post(f"https://api.telegram.org/bot{self.s['TG_BOT_TOKEN']}/sendDocument", timeout=60,
-                              data={"chat_id": self.s["TG_CHAT_ID"], "caption": self.tg_plain(caption)[:1000]},
-                              files={"document": (filename, data, "application/zip")})
-            ok = bool(r.ok and r.json().get("ok"))
-            self.log(f"telegram file sent: {filename} ({len(data)//1024} KB)" if ok else f"telegram file FAILED {r.status_code} {r.text[:120]}")
-            return ok
-        except Exception as e:
-            self.log(f"telegram file error: {e}")
-            return False
-
     async def send(self, key, text):
         if key in self.sent:
             return
@@ -156,8 +155,18 @@ class Worker:
             store = {"SPX": self.spx, "VIX1D": self.v1d, "VIX": self.vix}.get(base)
             if store is None or row.get("time") is None:
                 return
+            if "=d" in sym:                                   # SPX daily candle -> official close of past days
+                if base == "SPX":
+                    tu = datetime.fromtimestamp(float(row["time"]) / 1000, ZoneInfo("UTC"))
+                    dd = (tu.date() if (tu.hour, tu.minute) == (0, 0) else tu.astimezone(ET).date()).isoformat()
+                    o, c = _n(row.get("open")), _n(row.get("close"))
+                    if c is not None:
+                        self.daily[dd] = (o, c)
+                return
             t = datetime.fromtimestamp(float(row["time"]) / 1000, ET)
             idx = t.hour * 60 + t.minute - 570
+            if base == "SPX" and idx == 390 and _n(row.get("close")) is not None:
+                self.close_bar[t.date().isoformat()] = _n(row.get("close"))   # 16:00 candle = closing print
             if not 0 <= idx < 390:
                 return
             d = t.date().isoformat()
@@ -179,6 +188,50 @@ class Worker:
             self.quotes[sym] = (_n(row.get("bidPrice")), _n(row.get("askPrice")), time.time())
         elif typ == "Greeks":
             self.greeks[sym] = (_n(row.get("delta")), _n(row.get("volatility")), time.time())
+        elif typ == "Summary" and sym == "SPX":
+            for k_id, k_px in (("dayId", "dayClosePrice"), ("prevDayId", "prevDayClosePrice")):
+                did, px = row.get(k_id), _n(row.get(k_px))
+                if did is not None and px:
+                    try:
+                        self.summary[int(did)] = px
+                    except (TypeError, ValueError):
+                        pass
+
+    # ---------------- settlement on the official SPX close ----------------
+    def settle_close(self, d, live=False):
+        """official SPX close for day d -> (price, source), or (None, None) if not known yet.
+        SPXW 0DTE settles on the official close, which can differ from the 15:59 bar by several points
+        (Dec 16 2026: 15:59 bar 6969.90, official 6974.08). Each source is sanity-checked against that day's bars.
+        live=True (today, right after 16:00): the daily candle is trusted only from 16:10, when it has the final print."""
+        b = self.spx.get(d)
+        if b is None:
+            return None, None
+        v = b[:, 3][~np.isnan(b[:, 3])]
+        if not len(v):
+            return None, None
+        last, open0 = float(v[-1]), (None if np.isnan(b[0, 0]) else float(b[0, 0]))
+        near = lambda x, y, tol: x is not None and y is not None and abs(x / y - 1) <= tol
+        px = self.summary.get((date.fromisoformat(d) - date(1970, 1, 1)).days)
+        if near(px, last, 0.005):
+            return px, "official (Summary)"
+        now = datetime.now(ET)
+        if not live or now.hour * 60 + now.minute >= 16 * 60 + 10:
+            o, c = self.daily.get(d, (None, None))
+            if near(c, last, 0.005) and (o is None or open0 is None or near(o, open0, 0.003)):
+                return c, "official (daily candle)"
+        px = self.close_bar.get(d)
+        if near(px, last, 0.005):
+            return px, "16:00 closing print"
+        return None, None
+
+    def apply_official(self, r, d):
+        """re-settle an evaluated day (dashboard/history/chart) on the official close when known"""
+        if r.get("status") == "signal" and r.get("short") is not None and r.get("close") is not None:
+            px, src = self.settle_close(d)
+            if px is not None:
+                intr, cat = E.settle(r["side"], r["short"], px, self.cfg["width"])
+                r.update(close=px, intr=intr, cat=cat, close_src=src)
+        return r
 
     def hist_sqs(self, before, n):
         days = sorted(d for d, a in self.spx.items() if d < before and np.sum(~np.isnan(a[:, 3])) >= 300)[-n:]
@@ -393,6 +446,10 @@ class Worker:
                     ",".join("" if x.get(c) is None else (f"{x[c]:.0f}" if c in ("short", "long") else str(x[c])) for c in cols) + "\n"
                     for x in list(self.lad_log)))
             z.writestr("our_signal.json", json.dumps(dict(version=__version__, date=d, today=today, trade=trade), indent=1, default=str))
+            try:
+                z.writestr("report_row.json", json.dumps(self.report_row(d), indent=1, default=_json))
+            except Exception as e:
+                z.writestr("report_row.json", json.dumps(dict(error=str(e))))
             z.writestr("bot_log.txt", "\n".join(reversed(snap.get("log", []))))
         return buf.getvalue()
 
@@ -671,31 +728,112 @@ class Worker:
                 await self.send(f"{d}:nobreak", f"⏹ No breakout by 13:30 – <b>no trade today</b>\nRange {f2(r['orL'])} – {f2(r['orH'])}")
             else:
                 self._mark(f"{d}:nobreak")
-        if n_done >= 390 and r.get("status") == "signal" and r.get("short") is not None and f"{d}:result" not in self.sent:
-            tr = self.state.get("trade") or {}
-            short = tr.get("short") if tr.get("date") == d and tr.get("short") else r["short"]
-            go = tr.get("go") if tr.get("date") == d else r["gate"]
-            intr, cat = E.settle(r["side"], short, r["close"], self.cfg["width"])
-            res = "✅ WIN (full credit)" if cat == 0 else ("❌ MAX LOSS" if cat == 2 else f"❌ LOSS {intr:.1f} pts minus credit")
-            pre = "" if go else "skipped – would have been: "
-            await self.send(f"{d}:result", f"🏁 {pre}{res}\n{'Bull put' if r['side']=='put' else 'Bear call'} short {f2(short,0)} · SPX close {f2(r['close'])}")
-        # day ZIP to Telegram from 16:01 (no browser needed); up to 3 tries, 5 min apart, until 22:00
         m_now = now.hour * 60 + now.minute
-        if ZIP_AT <= m_now < 22 * 60 and f"{d}:zip" not in self.sent and d in self.spx:
-            tries, last = self.zip_tries.get(d, (0, 0))
+        if n_done >= 390 and r.get("status") == "signal" and r.get("short") is not None and f"{d}:result" not in self.sent:
+            px, src = self.settle_close(d, live=True)
+            if px is None and m_now >= SETTLE_FALLBACK:
+                px, src = r["close"], "provisional – 15:59 bar (official close not received)"
+            if px is not None:
+                st_ = self.settlement(d, r, px, src)
+                res = "✅ WIN (full credit)" if st_["cat"] == 0 else ("❌ MAX LOSS" if st_["cat"] == 2 else f"❌ LOSS ({st_['intr']:.2f} pts ITM)")
+                pre = "" if st_["go"] else "skipped – would have been: "
+                lines = [f"🏁 {pre}{res}",
+                         f"{'Bull put' if r['side']=='put' else 'Bear call'} {f2(st_['short'],0)}/{f2(st_['long'],0)} · "
+                         f"SPX close <b>{f2(px)}</b> ({src})"]
+                if st_["go"] and st_["pnl"] is not None:
+                    tot = f" · × {st_['n']} = <b>${st_['pnl'] * st_['n']:+,.0f}</b>" if st_["n"] else ""
+                    lines.append(f"Entry ${f2(st_['entry'])} → P&L <b>${st_['pnl']:+,.0f}</b>/contract{tot}")
+                await self.send(f"{d}:result", "\n".join(lines))
+        # day ZIP + win/loss report to GitHub (data branch) after the close – no browser needed
+        settled = r.get("status") != "signal" or f"{d}:result" in self.sent
+        if self.gh and m_now >= PUSH_AT and settled and f"{d}:gh" not in self.sent and d in self.spx:
+            tries, last = self.push_tries.get(d, (0, 0))
             if tries < 3 and time.time() - last > 300:
-                self.zip_tries[d] = (tries + 1, time.time())
-                st = r.get("status") or "–"
-                cap = f"DH ORB-H v{__version__} · {d} data · {st}"
-                tr = self.state.get("trade") or {}
-                if tr.get("date") == d and tr.get("short") is not None:
-                    cap += f" · {f2(tr['short'],0)}/{f2(tr['long'],0)} entry ${f2(tr.get('entry'))}"
-                    if tr.get("qg_track_short") is not None:
-                        cap += f" · QG likely {f2(tr['qg_track_short'],0)}/{f2(tr['qg_track_long'],0)} ${f2(tr.get('qg_track_entry'))}"
-                data = await asyncio.get_running_loop().run_in_executor(None, self.day_zip, d)
-                ok = await asyncio.get_running_loop().run_in_executor(None, self.telegram_doc, f"dh_orb_{d}.zip", data, cap)
+                self.push_tries[d] = (tries + 1, time.time())
+                ok = await asyncio.get_running_loop().run_in_executor(None, self.push_day, d)
                 if ok:
-                    self._mark(f"{d}:zip")
+                    self._mark(f"{d}:gh")
+
+    # ---------------- settlement, daily report, GitHub ----------------
+    def settlement(self, d, r, px, src):
+        tr = self.state.get("trade") or {}
+        live = tr.get("date") == d and tr.get("short") is not None
+        short, long_ = (tr["short"], tr["long"]) if live else (r["short"], r.get("long"))
+        go = tr.get("go") if live else r.get("gate")
+        entry = (tr.get("entry") if tr.get("entry") is not None else tr.get("credit")) if live else None
+        intr, cat = E.settle(r["side"], short, px, self.cfg["width"])
+        pnl = round((entry - intr) * 100) if (go and entry is not None) else None
+        n = E.contracts(self.account, entry, self.cfg) if (go and entry) else None
+        st_ = dict(px=px, src=src, short=short, long=long_, go=bool(go), entry=entry, intr=round(intr, 2), cat=cat,
+                   pnl=pnl, n=n, live=live)
+        self.settled[d] = st_
+        return st_
+
+    def day_eval(self, d):
+        """full-day evaluation of any loaded day (same as the dashboard history)"""
+        days = sorted(x for x, a in self.spx.items() if x < d and np.sum(~np.isnan(a[:, 3])) >= 300)[-self.cfg["look_n"]:]
+        hist = [self.sq_cache.setdefault(q, E.returns_sq(self.spx[q][:, 3])) for q in days]
+        bars, v1d, vix = self.day_arrays(d)
+        return E.evaluate_day(d, bars, v1d, vix, hist, 390, self.cfg)
+
+    def report_row(self, d):
+        r = self.day_eval(d)
+        row = dict(date=d, status=r.get("status"), bot_version=__version__, tracked="rebuilt")
+        if r.get("status") != "signal":
+            return row
+        st_ = self.settled.get(d)
+        if st_ is None:
+            px, src = self.settle_close(d)
+            if px is None and r.get("close") is not None:
+                px, src = r["close"], "provisional – 15:59 bar"
+            st_ = self.settlement(d, r, px, src) if px is not None else None
+        tr = self.state.get("trade") or {}
+        live = tr.get("date") == d and tr.get("short") is not None
+        row.update(sig_time=r["sig_time"], side="bull put" if r["side"] == "put" else "bear call",
+                   decision="TRADE" if (st_["go"] if st_ else r["gate"]) else "SKIP", why=r.get("why") or "",
+                   ratio=f2(r.get("ratio")), thr=r.get("thr"), vix1d_rise=f2(r.get("jump")), vix_open=f2(r.get("vix_open"), 1),
+                   tracked="live" if live else "rebuilt (bot not running at the signal)")
+        if st_:
+            res = {0: "WIN", 1: "LOSS", 2: "MAX LOSS"}[st_["cat"]]
+            row.update(short=f2(st_["short"], 0), long=f2(st_["long"], 0), spx_close=f2(st_["px"]), close_source=st_["src"],
+                       intrinsic=f2(st_["intr"]), result=res if st_["go"] else f"would {res}",
+                       entry_credit=f2(st_["entry"]) if st_["entry"] is not None else "",
+                       contracts=st_["n"] if st_["n"] is not None else "",
+                       pnl_per_contract=st_["pnl"] if st_["pnl"] is not None else "",
+                       pnl_total=(st_["pnl"] * st_["n"]) if (st_["pnl"] is not None and st_["n"]) else "")
+        else:
+            row.update(short=f2(r.get("short"), 0), long=f2(r.get("long"), 0))
+        if live and tr.get("qg_track_short") is not None:
+            row.update(qg_likely=f"{f2(tr['qg_track_short'],0)}/{f2(tr['qg_track_long'],0)}", qg_credit=f2(tr.get("qg_track_entry")))
+        return row
+
+    def push_day(self, d):
+        """save the day ZIP and update data/report.csv on the GitHub data branch (adds rebuilt rows for missed days)"""
+        import csv, io
+        try:
+            rows = {}
+            old, _ = self.gh.get(REPORT_PATH)
+            if old:
+                for x in csv.DictReader(io.StringIO(old.decode())):
+                    rows[x["date"]] = x
+            for q in [x["date"] for x in (self.state.get("history") or [])]:
+                if q not in rows and q < d:
+                    rows[q] = self.report_row(q)          # days the bot missed or before this version
+            rows[d] = self.report_row(d)                 # today's live row always wins
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=REPORT_COLS, extrasaction="ignore")
+            w.writeheader()
+            for q in sorted(rows):
+                w.writerow({k: rows[q].get(k, "") for k in REPORT_COLS})
+            self.gh.put(f"data/zips/dh_orb_{d}.zip", self.day_zip(d), f"DH ORB-H {d}: day data (v{__version__})")
+            row = rows[d]
+            self.gh.put(REPORT_PATH, buf.getvalue().encode(),
+                        f"DH ORB-H {d}: {row.get('decision') or row.get('status')} {row.get('result', '')}".strip())
+            self.log(f"saved to GitHub: day ZIP + report row for {d}")
+            return True
+        except Exception as e:
+            self.log(f"GitHub save failed: {e!r}"[:200])
+            return False
 
     # ---------------- history for the dashboard ----------------
     def history(self, n=15):
@@ -709,7 +847,7 @@ class Worker:
                 out.append(self._hist_cache[d]); continue
             bars, v1d, vix = self.day_arrays(d)
             hist = [self.sq_cache.setdefault(q, E.returns_sq(self.spx[q][:, 3])) for q in days[max(0, j - self.cfg["look_n"]):j]]
-            r = E.evaluate_day(d, bars, v1d, vix, hist, 390, self.cfg)
+            r = self.apply_official(E.evaluate_day(d, bars, v1d, vix, hist, 390, self.cfg), d)
             row = dict(date=d, hist=len(hist))
             if r.get("status") == "signal":
                 row.update(signal=f"{'▲ put' if r['side']=='put' else '▼ call'} {r['sig_time']}", strikes=f"{f2(r.get('short'),0)}/{f2(r.get('long'),0)}",
@@ -737,6 +875,8 @@ class Worker:
         today = datetime.now(ET).date().isoformat()
         n_done = (self.state.get("today") or {}).get("n_done", 390) if d == today else 390
         r = E.evaluate_day(d, bars, v1d, vix, hist, n_done, self.cfg)
+        if n_done >= 390:
+            self.apply_official(r, d)
         y, m, dd = map(int, d.split("-"))
         base = int(datetime(y, m, dd, 9, 30).replace(tzinfo=ZoneInfo("UTC")).timestamp())   # ET wall time shown as UTC
         candles = [dict(time=base + i * 60, open=float(b[0]) if not np.isnan(b[0]) else float(b[3]), high=float(b[1]),
@@ -753,7 +893,8 @@ class Worker:
         await self.dx.connect()
         self.subc, self.rec_syms, self.rec_last = {}, set(), None
         ft = int((time.time() - HIST_CAL_DAYS * 86400) * 1000)
-        await self.dx.subscribe([{"type": "Candle", "symbol": s, "fromTime": ft} for s in ("SPX{=m}", "VIX1D{=m}", "VIX{=m}")])
+        await self.dx.subscribe([{"type": "Candle", "symbol": s, "fromTime": ft} for s in ("SPX{=m}", "VIX1D{=m}", "VIX{=m}", "SPX{=d}")]
+                                + [{"type": "Summary", "symbol": "SPX"}])
         with self.lock:
             self.state["feed"] = "connected"
         self.log("feed connected, loading history…")
@@ -835,7 +976,7 @@ def _json(o):
 
 
 def load_secrets():
-    keys = ["TT_CLIENT_SECRET", "TT_REFRESH_TOKEN", "TG_BOT_TOKEN", "TG_CHAT_ID", "ACCOUNT_SIZE"]
+    keys = ["TT_CLIENT_SECRET", "TT_REFRESH_TOKEN", "TG_BOT_TOKEN", "TG_CHAT_ID", "ACCOUNT_SIZE", "GH_TOKEN", "GH_REPO", "GH_DATA_BRANCH"]
     s = {k: os.environ[k] for k in keys if k in os.environ}
     p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".streamlit", "secrets.toml")
     if len(s) < 4 and os.path.exists(p):

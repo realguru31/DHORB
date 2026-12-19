@@ -12,12 +12,24 @@ It runs the same rules as the DH ORB-H TradingView indicator and the backtest, b
 | Signal (first break by 13:30) | 🟢 TRADE or ⚪ SKIP: strikes, live mid credit, delta, ratio checks, QuantGlide-style strike, size |
 | 13:30, no break | ⏹ no trade today |
 | 16:00 | 🏁 win or loss (or what a skipped trade would have done) |
-| 16:01 | 📦 the day's data ZIP as a file (spreads by minute, 5-s ladder, SPX/VIX bars, our signal, log) |
+
+## Saved to GitHub after the close (no Telegram files)
+From 16:16 ET the bot commits to the `data` branch of this repo (separate from the code branch Streamlit deploys):
+- `data/zips/dh_orb_YYYY-MM-DD.zip` – spreads by minute, 5-s ladder, SPX/VIX bars, our signal, report row, log
+- `data/report.csv` – one row per day for reconciling: signal, decision, strikes, entry credit, contracts,
+  official SPX close and its source, intrinsic, WIN/LOSS/MAX LOSS, P&L per contract and total.
+  Days the bot missed are added as "rebuilt" rows (signal and result, no entry credit).
+Needs the secret `GH_TOKEN`: a fine-grained GitHub token with access to this repo only, permission Contents: read & write.
+
+## Settlement
+Win/loss uses the official SPX close (Summary event, else the SPX daily candle after 16:10, else the 16:00 closing
+print). If none has arrived by 16:15 it falls back to the 15:59 bar and marks the result "provisional".
 
 ## Files
 - `engine.py`: strategy rules (pure functions, checked against the backtest: same signals and ratios on every 2026 day)
 - `feed.py`: tastytrade OAuth, option chain, DXLink websocket
 - `worker.py`: background bot (can also run on its own: `python worker.py`)
+- `ghstore.py`: saves files to the GitHub data branch
 - `app.py`: Streamlit dashboard; starts the bot once per server process
 
 ## Deploy on Streamlit Community Cloud
