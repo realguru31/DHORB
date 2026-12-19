@@ -1,0 +1,15 @@
+date,status,sig_time,side,short,long,decision,why,ratio,thr,vix1d_rise,vix_open,entry_credit,contracts,spx_close,close_source,intrinsic,result,pnl_per_contract,pnl_total,qg_likely,qg_credit,tracked,bot_version
+2026-12-01,signal,10:56,bull put,7350,7335,SKIP,ratio 0.97 ≤ 1.2,0.97,1.2,-1.46,–,,,7404.20,official (daily candle),0.00,would WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-02,no breakout – no trade,,,,,,,,,,,,,,,,,,,,,rebuilt,1.4.5
+2026-12-03,signal,10:32,bull put,7320,7305,TRADE,,1.32,1.2,-1.66,–,,,7405.98,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-04,signal,13:03,bear call,7360,7375,SKIP,"ratio 1.08 ≤ 1.2, VIX1D +3.3",1.08,1.2,3.27,–,,,7297.07,official (daily candle),0.00,would WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-07,signal,10:51,bear call,7295,7310,SKIP,ratio 1.13 ≤ 1.2,1.13,1.2,-0.84,22.5,,,7222.54,official (daily candle),0.00,would WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-08,signal,10:41,bear call,7290,7305,TRADE,,1.50,1.2,1.78,22.1,,,7257.08,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-09,FOMC – no trade,,,,,,,,,,,,,,,,,,,,,rebuilt,1.4.5
+2026-12-10,signal,10:32,bear call,7240,7255,SKIP,"ratio 0.96 ≤ 1.2, VIX1D +2.9",0.96,1.2,2.87,20.9,,,7046.57,official (daily candle),0.00,would WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-11,signal,10:32,bull put,6990,6975,TRADE,,1.30,1.2,-1.63,25.5,,,7066.17,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-14,signal,11:34,bear call,7135,7150,TRADE,,1.48,1.2,0.56,22.7,,,6984.58,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-15,signal,10:59,bear call,7025,7040,TRADE,,1.29,1.2,1.27,23.8,,,6893.46,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-16,signal,11:12,bear call,6970,6985,TRADE,,1.54,1.2,1.97,24.5,,,6974.08,official (daily candle),4.08,LOSS,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-17,signal,11:13,bull put,7075,7060,TRADE,,1.62,1.2,0.76,21.8,,,7196.60,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-18,signal,10:46,bull put,7200,7185,TRADE,,1.35,1.2,-2.05,20.1,,,7301.33,official (Summary),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
