@@ -1,5 +1,10 @@
 # Changelog – DH ORB-H bot
 
+## 1.4.4 – 2026-12-19
+- Dashboard button "Test GitHub save (last trading day)": runs the real end-of-day save for the last complete trading day
+  (official-close settlement, data/report.csv with backfilled days, day ZIP) and shows ✅ or the exact error
+- Nothing else changed
+
 ## 1.4.3 – 2026-12-19
 - Settlement fix: win/loss now uses the official SPX close (Summary event → SPX daily candle after 16:10 →
   16:00 closing print), not the 15:59 one-minute bar. Dec 16 2026 was reported WIN on the 15:59 bar (6969.90)

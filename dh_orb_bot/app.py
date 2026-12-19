@@ -215,6 +215,11 @@ def zip_box():
 
 
 zip_box()
+if hasattr(w, "test_github"):
+    if st.button("Test GitHub save (last trading day)"):
+        with st.spinner("saving to GitHub…"):
+            ok, msg = w.test_github()
+        (st.success if ok else st.error)(msg)
 
 
 @st.fragment(run_every="30s")

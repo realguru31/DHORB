@@ -830,10 +830,31 @@ class Worker:
             self.gh.put(REPORT_PATH, buf.getvalue().encode(),
                         f"DH ORB-H {d}: {row.get('decision') or row.get('status')} {row.get('result', '')}".strip())
             self.log(f"saved to GitHub: day ZIP + report row for {d}")
+            self.gh_err = None
             return True
         except Exception as e:
-            self.log(f"GitHub save failed: {e!r}"[:200])
+            self.gh_err = f"{type(e).__name__}: {e}"[:300]
+            self.log(f"GitHub save failed: {self.gh_err}"[:200])
             return False
+
+    def test_github(self):
+        """dashboard button: run the real end-of-day save for the last complete trading day -> (ok, message)"""
+        if not self.gh:
+            return False, "GH_TOKEN secret missing – add it in Streamlit secrets and reboot"
+        now = datetime.now(ET)
+        today = now.date().isoformat()
+        after_close = now.weekday() < 5 and now.hour * 60 + now.minute >= PUSH_AT
+        days = sorted(d for d, a in self.spx.items() if np.sum(~np.isnan(a[:, 3])) >= 300 and (d < today or after_close))
+        if not days:
+            return False, "no complete trading day loaded yet – wait a minute after the reboot and try again"
+        d = days[-1]
+        ok = self.push_day(d)
+        if not ok:
+            return False, f"save for {d} failed: {getattr(self, 'gh_err', '?')}"
+        row = self.report_row(d)
+        return True, (f"saved {d} to GitHub (branch '{self.gh.branch}'): data/report.csv + data/zips/dh_orb_{d}.zip · "
+                      f"{row.get('decision') or row.get('status')} {row.get('result', '')} · close {row.get('spx_close', '–')} "
+                      f"({row.get('close_source', '–')})")
 
     # ---------------- history for the dashboard ----------------
     def history(self, n=15):
