@@ -77,6 +77,8 @@ def live():
     tr = s.get("trade") or {}
     st.caption(f"Feed: {s.get('feed')} · updated {s.get('updated')} ET · history {r.get('hist_days', 0)}/{E.CFG['look_n']} days")
 
+    if r.get("shown_day"):
+        st.info(f"Market closed – showing the last trading day, **{r['shown_day']}**")
     status = r.get("status", s.get("status"))
     if status == "signal":
         go = tr.get("go") if tr.get("date") == r.get("date") else r.get("gate")

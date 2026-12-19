@@ -17,7 +17,7 @@ import numpy as np
 import requests
 
 import engine as E
-from feed import DXLink, TastyAuth, spxw_chain
+from feed import EXTRA_FIELDS, DXLink, TastyAuth, spxw_chain
 from ghstore import GitHubStore
 from version import __version__
 
@@ -671,8 +671,17 @@ class Worker:
         now = datetime.now(ET)
         d = now.date().isoformat()
         if now.weekday() >= 5:
-            with self.lock:
-                self.state.update(status="weekend – no session", updated=now)
+            # market closed: show the last complete trading day (no alerts)
+            done = sorted(x for x, a in self.spx.items() if np.sum(~np.isnan(a[:, 3])) >= 300)
+            if done:
+                last = done[-1]
+                r = self.apply_official(self.day_eval(last), last)
+                r["shown_day"] = last
+                with self.lock:
+                    self.state.update(today=r, status=r.get("status"), updated=now)
+            else:
+                with self.lock:
+                    self.state.update(status="weekend – waiting for history", updated=now)
             return
         open_t = now.replace(hour=9, minute=30, second=0, microsecond=0)
         secs = (now - open_t).total_seconds()
@@ -914,8 +923,8 @@ class Worker:
         await self.dx.connect()
         self.subc, self.rec_syms, self.rec_last = {}, set(), None
         ft = int((time.time() - HIST_CAL_DAYS * 86400) * 1000)
-        await self.dx.subscribe([{"type": "Candle", "symbol": s, "fromTime": ft} for s in ("SPX{=m}", "VIX1D{=m}", "VIX{=m}", "SPX{=d}")]
-                                + [{"type": "Summary", "symbol": "SPX"}])
+        await self.dx.subscribe([{"type": "Candle", "symbol": s, "fromTime": ft} for s in ("SPX{=m}", "VIX1D{=m}", "VIX{=m}")])
+        t_conn = time.time()
         with self.lock:
             self.state["feed"] = "connected"
         self.log("feed connected, loading history…")
@@ -923,9 +932,23 @@ class Worker:
         self.resume_trade()
 
         async def ticker():
-            last_hist = 0
+            last_hist, extra_done, hist_logged = 0, False, False
             while True:
                 await asyncio.sleep(1)
+                if not extra_done and time.time() - t_conn > 15:
+                    # official-close sources, requested separately so they can never hold up the minute history
+                    extra_done = True
+                    try:
+                        await self.dx.setup_extra(EXTRA_FIELDS)
+                        await self.dx.subscribe([{"type": "Candle", "symbol": "SPX{=d}", "fromTime": ft},
+                                                 {"type": "Summary", "symbol": "SPX"}])
+                    except Exception as e:
+                        self.log(f"official-close feed not available: {e!r}"[:160])
+                if not hist_logged and time.time() - t_conn > 30:
+                    hist_logged = True
+                    full = sum(1 for a in self.spx.values() if np.sum(~np.isnan(a[:, 3])) >= 300)
+                    self.log(f"history loaded: {full} full SPX days, {len(self.spx)} days with bars, "
+                             f"{len(self.v1d)} VIX1D days, {len(self.daily)} daily closes")
                 await self.tick()
                 try:
                     await self.record_tick(datetime.now(ET))

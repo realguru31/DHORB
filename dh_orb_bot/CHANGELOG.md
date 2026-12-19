@@ -1,5 +1,13 @@
 # Changelog – DH ORB-H bot
 
+## 1.4.5 – 2026-12-19
+- History request back to exactly v1.4.2 (SPX, VIX1D, VIX 1-min candles, same feed setup). The official-close sources
+  added in 1.4.3 (SPX daily candles + Summary) are now requested separately 15 s later, so they can't hold up the history
+- Feed messages carrying several event types are now read in full (before, only the first type was read)
+- Weekends: the dashboard shows the last trading day (range, signal, strikes, result, history count) instead of
+  "weekend – no session"; no alerts are sent
+- Bot log line 30 s after connecting: "history loaded: N full SPX days …" to confirm data arrived
+
 ## 1.4.4 – 2026-12-19
 - Dashboard button "Test GitHub save (last trading day)": runs the real end-of-day save for the last complete trading day
   (official-close settlement, data/report.csv with backfilled days, day ZIP) and shows ✅ or the exact error

@@ -60,6 +60,9 @@ FIELDS = {
     "Trade": ["eventSymbol", "price", "time"],
     "Quote": ["eventSymbol", "bidPrice", "askPrice"],
     "Greeks": ["eventSymbol", "delta", "volatility"],
+}
+# requested in a second FEED_SETUP after the history has loaded (kept out of the first setup on purpose)
+EXTRA_FIELDS = {
     "Summary": ["eventSymbol", "dayId", "dayClosePrice", "dayClosePriceType", "prevDayId", "prevDayClosePrice"],
 }
 
@@ -112,6 +115,12 @@ class DXLink:
             self.fields.update(m["eventFields"])
         self.last_msg = time.time()
 
+    async def setup_extra(self, extra):
+        """add event types after connecting (second FEED_SETUP); the server's FEED_CONFIG reply is applied in run()"""
+        self.fields.update(extra)
+        await self._send({"type": "FEED_SETUP", "channel": 1, "acceptAggregationPeriod": 0.2, "acceptDataFormat": "COMPACT",
+                          "acceptEventFields": dict(FIELDS, **extra)})
+
     async def subscribe(self, subs):
         await self._send({"type": "FEED_SUBSCRIPTION", "channel": 1, "add": subs})
 
@@ -134,16 +143,17 @@ class DXLink:
             self.last_msg = time.time()
             m = json.loads(raw)
             if m.get("type") == "FEED_DATA":
-                d = m["data"]
-                if not d:
-                    continue
-                typ, flat = d[0], d[1]
-                f = self.fields.get(typ)
-                if not f:
-                    continue
-                n = len(f)
-                for i in range(0, len(flat) - n + 1, n):
-                    self.on_event(typ, dict(zip(f, flat[i:i + n])))
+                d = m["data"] or []
+                for j in range(0, len(d) - 1, 2):          # a message can carry several event types
+                    typ, flat = d[j], d[j + 1]
+                    f = self.fields.get(typ)
+                    if not f or not isinstance(flat, list):
+                        continue
+                    n = len(f)
+                    for i in range(0, len(flat) - n + 1, n):
+                        self.on_event(typ, dict(zip(f, flat[i:i + n])))
+            elif m.get("type") == "FEED_CONFIG" and m.get("eventFields"):
+                self.fields.update(m["eventFields"])
             elif m.get("type") == "ERROR":
                 raise RuntimeError(f"DXLink error: {m}")
 
