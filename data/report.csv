@@ -17,3 +17,6 @@ date,status,sig_time,side,short,long,decision,why,ratio,thr,vix1d_rise,vix_open,
 2026-12-22,signal,12:04,bear call,7335,7350,SKIP,,1.57,1.2,-0.14,17.7,0.10,,7318.12,16:00 closing print,0.00,would WIN,,,7320/7335,0.40,live,1.4.5
 2026-12-23,signal,13:16,bull put,7315,7300,SKIP,ratio 1.12 ≤ 1.2,1.12,1.2,0.39,17.2,,,7378.42,16:00 closing print,0.00,would WIN,,,,,rebuilt (bot not running at the signal),1.4.5
 2026-12-28,no breakout – no trade,,,,,,,,,,,,,,,,,,,,,rebuilt,1.4.5
+2026-12-29,signal,11:07,bear call,7435,7450,TRADE,,1.73,1.0,0.46,15.5,,,7393.40,official (daily candle),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-30,signal,10:33,bear call,7420,7435,TRADE,,1.86,1.0,0.80,15.7,,,7331.44,official (Summary),0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
+2026-12-31,signal,10:35,bear call,7340,7355,TRADE,,1.44,1.2,0.28,17.9,,,7265.06,16:00 closing print,0.00,WIN,,,,,rebuilt (bot not running at the signal),1.4.5
